@@ -1,92 +1,101 @@
-from flask import Flask, render_template, request, redirect, session
-from models import db, User, Expense
+from flask import Flask, render_template, request, redirect, url_for, session
+from flask_sqlalchemy import SQLAlchemy
+from werkzeug.security import generate_password_hash, check_password_hash
 
 app = Flask(__name__)
-
 app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///expenses.db"
-app.config["SECRET_KEY"] = "supersecret"
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+app.config["SECRET_KEY"] = "supersecret"
 
-db.init_app(app)
+db = SQLAlchemy(app)
 
-# -----------------------------
-# Create tables
-# -----------------------------
-with app.app_context():
-    db.create_all()
+# ------------------ MODELS ------------------
 
-# -----------------------------
-# Register
-# -----------------------------
-@app.route("/register", methods=["GET","POST"])
+class User(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    username = db.Column(db.String(150), unique=True, nullable=False)
+    password = db.Column(db.String(150), nullable=False)
+
+class Expense(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    title = db.Column(db.String(200), nullable=False)
+    amount = db.Column(db.Float, nullable=False)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
+
+
+# ------------------ ROUTES ------------------
+
+@app.route("/", methods=["GET", "POST"])
+def index():
+    # 🔥 CRASH FIX — if user not logged in
+    if "user_id" not in session:
+        return redirect(url_for("login"))
+
+    user = User.query.get(session["user_id"])
+
+    # if session is broken
+    if not user:
+        session.pop("user_id", None)
+        return redirect(url_for("login"))
+
+    if request.method == "POST":
+        title = request.form.get("description")
+        amount = request.form.get("amount")
+
+        if title and amount:
+            expense = Expense(title=title, amount=float(amount), user_id=user.id)
+            db.session.add(expense)
+            db.session.commit()
+
+    expenses = Expense.query.filter_by(user_id=user.id).all()
+    return render_template("index.html", expenses=expenses)
+
+
+# ------------------ AUTH ------------------
+
+@app.route("/register", methods=["GET", "POST"])
 def register():
     if request.method == "POST":
         username = request.form["username"]
-        password = request.form["password"]
+        password = generate_password_hash(request.form["password"])
+
+        if User.query.filter_by(username=username).first():
+            return "User already exists"
 
         user = User(username=username, password=password)
         db.session.add(user)
         db.session.commit()
-
-        return redirect("/login")
+        return redirect(url_for("login"))
 
     return render_template("register.html")
 
-# -----------------------------
-# Login
-# -----------------------------
-@app.route("/login", methods=["GET","POST"])
+
+@app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
         username = request.form["username"]
         password = request.form["password"]
 
-        user = User.query.filter_by(username=username, password=password).first()
+        user = User.query.filter_by(username=username).first()
 
-        if user:
+        if user and check_password_hash(user.password, password):
             session["user_id"] = user.id
-            return redirect("/")
-    
+            return redirect(url_for("index"))
+
+        return "Invalid credentials"
+
     return render_template("login.html")
 
-# -----------------------------
-# Logout
-# -----------------------------
+
 @app.route("/logout")
 def logout():
-    session.clear()
-    return redirect("/login")
+    session.pop("user_id", None)
+    return redirect(url_for("login"))
 
-# -----------------------------
-# Dashboard
-# -----------------------------
-@app.route("/", methods=["GET","POST"])
-def index():
-    if "user_id" not in session:
-        return redirect("/login")
 
-    user = User.query.get(session["user_id"])
+# ------------------ MAIN ------------------
 
-    if request.method == "POST":
-        amount = request.form["amount"]
-        category = request.form["category"]
-        description = request.form["description"]
-
-        expense = Expense(
-            title=description,
-            amount=amount,
-            user_id=user.id
-        )
-
-        db.session.add(expense)
-        db.session.commit()
-
-        return redirect("/")
-
-    expenses = Expense.query.filter_by(user_id=user.id).all()
-
-    return render_template("index.html", expenses=expenses)
-
-# -----------------------------
 if __name__ == "__main__":
+    with app.app_context():
+        db.create_all()
     app.run(debug=True)

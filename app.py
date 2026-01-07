@@ -1,75 +1,75 @@
-from flask import Flask, render_template, request, redirect, url_for
-import json
-import os
-from datetime import datetime
-
-DATA_FILE = "expenses.json"
-
-
-def load_expenses():
-    """Load expenses from JSON file."""
-    if not os.path.exists(DATA_FILE):
-        return []
-
-    with open(DATA_FILE, "r") as f:
-        try:
-            return json.load(f)
-        except json.JSONDecodeError:
-            return []
-
-
-def save_expenses(expenses):
-    """Save expenses to JSON file."""
-    with open(DATA_FILE, "w") as f:
-        json.dump(expenses, f, indent=4)
-
+from flask import Flask, render_template, request, redirect, url_for, session
+from models import db, User, Expense
+from werkzeug.security import generate_password_hash, check_password_hash
 
 app = Flask(__name__)
+
+app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///expenses.db"
+app.config["SECRET_KEY"] = "supersecret"
+
+db.init_app(app)
+
+with app.app_context():
+    db.create_all()
+
+
+@app.route("/register", methods=["GET", "POST"])
+def register():
+    if request.method == "POST":
+        username = request.form["username"]
+        password = generate_password_hash(request.form["password"])
+
+        if User.query.filter_by(username=username).first():
+            return "User already exists"
+
+        user = User(username=username, password=password)
+        db.session.add(user)
+        db.session.commit()
+        return redirect("/login")
+
+    return render_template("register.html")
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        user = User.query.filter_by(username=request.form["username"]).first()
+
+        if user and check_password_hash(user.password, request.form["password"]):
+            session["user_id"] = user.id
+            return redirect("/")
+
+        return "Invalid credentials"
+
+    return render_template("login.html")
+
+
+@app.route("/logout")
+def logout():
+    session.pop("user_id", None)
+    return redirect("/login")
 
 
 @app.route("/", methods=["GET", "POST"])
 def index():
-    expenses = load_expenses()
+    if "user_id" not in session:
+        return redirect("/login")
 
-    # Form submit hua (POST)
+    user = User.query.get(session["user_id"])
+
     if request.method == "POST":
-        amount = request.form.get("amount")
-        category = request.form.get("category") or "Other"
-        description = request.form.get("description") or ""
+        amount = float(request.form["amount"])
+        description = request.form["description"]
 
-        # Amount validate
-        try:
-            amount = float(amount)
-        except (TypeError, ValueError):
-            return redirect(url_for("index"))
+        expense = Expense(title=description, amount=amount, user=user)
+        db.session.add(expense)
+        db.session.commit()
+        return redirect("/")
 
-        date_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        expense_id = len(expenses) + 1
+    expenses = Expense.query.filter_by(user_id=user.id).all()
+    total = sum(e.amount for e in expenses)
 
-        expense = {
-            "id": expense_id,
-            "amount": amount,
-            "category": category,
-            "description": description,
-            "date": date_str,
-        }
-
-        expenses.append(expense)
-        save_expenses(expenses)
-
-        return redirect(url_for("index"))
-
-    # GET request – page dikhani hai
-    summary = {}
-    total = 0
-
-    for exp in expenses:
-        cat = exp.get("category", "Other")
-        amt = exp.get("amount", 0)
-        total += amt
-        summary[cat] = summary.get(cat, 0) + amt
-
-    return render_template("index.html", expenses=expenses, summary=summary, total=total)
+    return render_template("index.html", expenses=expenses, total=total)
 
 
 if __name__ == "__main__":
